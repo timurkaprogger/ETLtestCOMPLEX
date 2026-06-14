@@ -1,0 +1,7 @@
+requests
+pandas
+sqlalchemy
+psycopg2-binary
+pydantic
+dbt-postgres<2.0.0
+clickhouse-connect

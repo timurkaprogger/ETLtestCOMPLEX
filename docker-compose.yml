@@ -1,0 +1,106 @@
+version: '3.8'
+
+# Выносим общие настройки Airflow в отдельный блок, чтобы не дублировать код
+x-airflow-common:
+  &airflow-common
+  image: apache/airflow:2.8.1-python3.11
+  environment:
+    - AIRFLOW__CORE__EXECUTOR=LocalExecutor # Выполняет задачи локально внутри контейнера
+    - AIRFLOW__DATABASE__SQL_ALCHEMY_CONN=postgresql+psycopg2://airflow:airflow@postgres:5432/airflow
+    - AIRFLOW__CORE__LOAD_EXAMPLES=False # Отключаем кучу ненужных тестовых дагов
+    # Эта настройка сама установит нужные нам библиотеки при старте контейнера Airflow
+    - _PIP_ADDITIONAL_REQUIREMENTS=pandas requests sqlalchemy psycopg2-binary pydantic clickhouse-connect dbt-postgres<1.9.0 dbt-core<1.9.0 mashumaro==3.14
+  volumes:
+    - ./dags:/opt/airflow/dags # Пробрасываем папку dags внутрь контейнера
+    - ./dbt_project:/opt/airflow/dbt_project # Пробрасываем dbt проект для запуска BashOperator
+  depends_on:
+    postgres:
+      condition: service_healthy
+
+services:
+  # Наша база данных (чуть-чуть добавили healthcheck)
+  postgres:
+    image: postgres:15
+    container_name: data_pipeline_db
+    environment:
+      POSTGRES_USER: airflow
+      POSTGRES_PASSWORD: airflow
+      POSTGRES_DB: airflow
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck: # Проверка, что база реально загрузилась и готова принимать подключения
+      test: ["CMD", "pg_isready", "-U", "airflow"]
+      interval: 5s
+      retries: 5
+
+  # Служебный контейнер: один раз накатывает таблицы Airflow в БД и создает админа
+  airflow-init:
+    <<: *airflow-common
+    container_name: airflow_init
+    entrypoint: /bin/bash
+    command:
+      - -c
+      - |
+        airflow db migrate &&
+        airflow users create --username admin --password admin --firstname Admin --lastname Admin --role Admin --email admin@example.com
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  # Веб-интерфейс Airflow (тот самый красивый UI)
+  airflow-webserver:
+    <<: *airflow-common
+    container_name: airflow_webserver
+    command: webserver
+    ports:
+      - "8080:8080" # Будет доступен по адресу http://localhost:8080
+    depends_on:
+      postgres:
+        condition: service_healthy
+      airflow-init:
+        condition: service_completed_successfully
+
+  # Планировщик Airflow (сердце системы, которое запускает задачи по расписанию)
+  airflow-scheduler:
+    <<: *airflow-common
+    container_name: airflow_scheduler
+    command: scheduler
+    depends_on:
+      postgres:
+        condition: service_healthy
+      airflow-init:
+        condition: service_completed_successfully
+
+  # Служебный контейнер dbt, который мы будем запускать вручную
+  dbt:
+    image: ghcr.io/dbt-labs/dbt-postgres:1.8.2
+    container_name: dbt_runner
+    volumes:
+      - ./dbt_project:/usr/app/dbt_project
+    working_dir: /usr/app/dbt_project
+    # По умолчанию при старте контейнера он просто выполнит dbt run
+    command: run --profiles-dir .
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  # Аналитическая база данных (OLAP)
+  clickhouse:
+    image: clickhouse/clickhouse-server:latest
+    container_name: analytics_db
+    ports:
+      - "8123:8123" # HTTP порт для питона и DBeaver
+      - "9000:9000" # Нативный порт
+    environment:
+      - CLICKHOUSE_USER=airflow
+      - CLICKHOUSE_PASSWORD=airflow
+      - CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT=1
+    ulimits:
+      nofile:
+        soft: 262144
+        hard: 262144
+
+volumes:
+  postgres_data:

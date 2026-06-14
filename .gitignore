@@ -1,0 +1,31 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+
+# Виртуальные окружения
+venv/
+env/
+.env/
+.venv/
+
+# Настройки IDE
+.idea/
+.vscode/
+*.swp
+
+# Файлы операционных систем
+.DS_Store
+Thumbs.db
+
+# Специфичные файлы Airflow
+logs/
+airflow.cfg
+airflow.db
+webserver_config.py
+
+# dbt
+dbt_project/target/
+dbt_project/dbt_packages/
+dbt_project/logs/
